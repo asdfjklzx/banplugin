@@ -1,13 +1,12 @@
 {
-    "name": "Local Message Spoofer",
-    "description": "Create local-only fake messages, edit them locally, and build fake conversations with organic timestamps. Includes a /dm quick-open command. Testing and novelty only - nothing is sent off-device.",
-    "authors": [
-        {
-            "name": "jack",
-            "id": "1390362049581678672"
-        }
-    ],
-    "main": "index.js",
-    "version": "1.2.0",
-    "hash": "d5c3615916f0bbabf0f7fef6cd1e3ca3c65f4261e4030b5591c248fe5298522a"
+    "name":  "Local Message Spoofer",
+    "description":  "Create local-only fake messages, edit them locally, and build fake conversations with organic timestamps. Includes a /dm quick-open command. Testing and novelty only - nothing is sent off-device.",
+    "authors":  [
+                    {
+                        "name":  "jack",
+                        "id":  "1390362049581678672"
+                    }
+                ],
+    "main":  "index.js",
+    "hash":  "375b1a59f4bec2b1d0b9b10b69ab8706b1f11fccb6deaa3415cb692a92d3c964"
 }
