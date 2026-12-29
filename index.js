@@ -72,6 +72,8 @@
     Q = l.findByStoreName("GuildStore"),
     I = new Map();
   let S = !1;
+  const InvMod = l.findByProps("acceptInvite") || l.findByProps("acceptInviteAndTransitionToInviteChannel");
+  let joinQueue = [], joinRunning = !1, joinAbort = !1, joinIdx = 0, joinStats = { ok: 0, fail: 0, cap: 0 };
 
   function x(r) {
     return ((new Date(r).getTime() - 14200704e5) * 4194304).toString();
@@ -1450,6 +1452,92 @@
       tt("Couldn't remove spoofed messages.");
     }
   }
+  function extractInviteCode(input) {
+    const s = ("" + (input || "")).trim();
+    if (!s) return null;
+    let m;
+    if ((m = s.match(/(?:discord\.gg|discord(?:app)?\.com\/invite)\/([A-Za-z0-9-]+)/)))
+      return m[1];
+    if (/^[A-Za-z0-9-]+$/.test(s)) return s;
+    return null;
+  }
+  async function joinOneServer(code) {
+    const accept = InvMod && (InvMod.acceptInvite || InvMod.acceptInviteAndTransitionToInviteChannel);
+    if (typeof accept !== "function") return "no invite module found";
+    try {
+      await accept.call(InvMod, { inviteKey: code });
+      return "joined";
+    } catch (err) {
+      const body = err && (err.body || err);
+      if (body && (body.captcha_key || body.captcha_sitekey)) return "captcha";
+      if (body && body.retry_after) return "ratelimit:" + body.retry_after;
+      return (body && body.message) || (err && err.message) || "failed";
+    }
+  }
+  function joinNext() {
+    if (joinAbort || joinIdx >= joinQueue.length) {
+      joinRunning = !1;
+      e.storage._joinStatus = joinAbort ? "Stopped." : "Done. Joined: " + joinStats.ok + " Failed: " + joinStats.fail + " Captcha: " + joinStats.cap;
+      e.storage._joinPaused = !1;
+      return;
+    }
+    joinRunning = !0;
+    const code = joinQueue[joinIdx];
+    e.storage._joinStatus = "Joining " + (joinIdx + 1) + "/" + joinQueue.length + ": " + code + "...";
+    joinOneServer(code).then(function (res) {
+      if (joinAbort) { joinRunning = !1; return; }
+      if (res === "joined") {
+        joinStats.ok++;
+        tt("Joined " + code + " (" + (joinIdx + 1) + "/" + joinQueue.length + ")");
+        joinIdx++;
+        var delay = parseFloat(e.storage.joinDelay) || 3;
+        setTimeout(joinNext, delay * 1000);
+      } else if (res === "captcha") {
+        joinStats.cap++;
+        e.storage._joinStatus = "CAPTCHA on " + code + " - solve it, then tap Resume.";
+        e.storage._joinPaused = !0;
+        tt("Captcha on " + code + " - solve it in the popup, then Resume.");
+        joinRunning = !1;
+      } else if (typeof res === "string" && res.indexOf("ratelimit:") === 0) {
+        var wait = parseFloat(res.split(":")[1]) || 5;
+        e.storage._joinStatus = "Rate limited - waiting " + (wait + 1).toFixed(0) + "s...";
+        tt("Rate limited, waiting " + (wait + 1).toFixed(0) + "s...");
+        setTimeout(joinNext, (wait + 1) * 1000);
+      } else {
+        joinStats.fail++;
+        tt("Failed " + code + ": " + res);
+        joinIdx++;
+        var delay2 = parseFloat(e.storage.joinDelay) || 3;
+        setTimeout(joinNext, delay2 * 1000);
+      }
+    });
+  }
+  function startJoin() {
+    var raw = ("" + (e.storage.joinInvites || "")).trim();
+    if (!raw) { tt("Add invite codes first."); return; }
+    var codes = raw.split(/[\n,]+/).map(function (s) { return extractInviteCode(s.trim()); }).filter(Boolean);
+    if (!codes.length) { tt("No valid invite codes found."); return; }
+    joinQueue = codes;
+    joinIdx = 0;
+    joinAbort = !1;
+    joinStats = { ok: 0, fail: 0, cap: 0 };
+    e.storage._joinPaused = !1;
+    joinRunning = !0;
+    tt("Starting to join " + codes.length + " server(s)...");
+    joinNext();
+  }
+  function resumeJoin(retry) {
+    if (!joinQueue.length) return;
+    e.storage._joinPaused = !1;
+    if (!retry) joinIdx++;
+    joinRunning = !0;
+    joinNext();
+  }
+  function stopJoin() {
+    joinAbort = !0;
+    e.storage._joinPaused = !1;
+    e.storage._joinStatus = "Stopped.";
+  }
   let _fp;
   function fetchProfileSafe(uid) {
     if (!uid) return;
@@ -1846,6 +1934,27 @@
             },
           });
           if (typeof sdmBulkCommand === "function") K.push(sdmBulkCommand);
+
+          const joinCmd = reg({
+            name: "join",
+            displayName: "join",
+            description: "Join a server by invite code or link.",
+            type: 1, inputType: 1, applicationId: "-1",
+            options: [{
+              name: "invite", displayName: "invite",
+              description: "Invite code or discord.gg link.",
+              type: 3, required: !0,
+            }],
+            execute: async function (args) {
+              var map = Array.isArray(args) ? Object.fromEntries(args.map(function (aa) { return [aa?.name, aa?.value]; })) : args ?? {};
+              var code = extractInviteCode("" + (map.invite || ""));
+              if (!code) { tt("Invalid invite code."); return; }
+              tt("Joining " + code + "...");
+              var res = await joinOneServer(code);
+              tt(res === "joined" ? "Joined " + code + "!" : "Result: " + res);
+            },
+          });
+          if (typeof joinCmd === "function") K.push(joinCmd);
         }
       } catch {}
 
@@ -3092,6 +3201,7 @@
         }),
         (E = []),
         I.clear());
+      joinAbort = !0; joinRunning = !1; joinQueue = []; joinIdx = 0;
     },
     settings: function (props) {
       return n.React.createElement(_SettingsWrapper, props);
@@ -3193,7 +3303,7 @@
               n.React.createElement(
                 _View,
                 { style: { flexDirection: "row", paddingHorizontal: 6, marginBottom: 10, marginTop: 4 } },
-                ["Message", "Time", "Convo", "SDM", "Saved"].map(function (lbl, i) {
+                ["Message", "Time", "Convo", "SDM", "Saved", "Joiner"].map(function (lbl, i) {
                   return n.React.createElement(
                     _Touch,
                     {
@@ -3708,7 +3818,7 @@
             title: "Preset Script",
             placeholder: "e.g. Hey! I saw you in [server], wanted to reach out about [topic]...",
             value: e.storage.sdmScript || "",
-            onChange: function (o) { e.storage.sdmScript = o || ""; },
+            onChange: function (o) { e.storage.sdmScript = o || ""; e.storage._lastUpdate = Date.now(); },
             multiline: !0,
           }),
           n.React.createElement(A, {
@@ -3915,6 +4025,52 @@
               });
             },
           }),
+        )
+                  )
+                ),
+                n.React.createElement(
+                  _View,
+                  { style: { width: _width } },
+                  n.React.createElement(
+                    _SV,
+                    { style: { maxHeight: 560 }, contentContainerStyle: { paddingTop: 8, paddingHorizontal: 14, paddingBottom: 180 }, keyboardShouldPersistTaps: "handled", nestedScrollEnabled: true },
+        n.React.createElement(
+          N,
+          { title: "Server Joiner" },
+          n.React.createElement(f, {
+            title: "Invite Codes / Links",
+            placeholder: "discord.gg/abc123\ndiscord.gg/xyz789\nor just: abc123",
+            value: e.storage.joinInvites || "",
+            onChange: function (o) { e.storage.joinInvites = o || ""; },
+            multiline: !0,
+          }),
+          n.React.createElement(f, {
+            title: "Delay between joins (seconds)",
+            placeholder: "3",
+            value: "" + (e.storage.joinDelay || "3"),
+            onChange: function (o) { e.storage.joinDelay = o || "3"; },
+            keyboardType: "numeric",
+          }),
+          n.React.createElement(A, {
+            label: "Status",
+            subLabel: e.storage._joinStatus || "Idle.",
+          }),
+          n.React.createElement(A, {
+            label: joinRunning ? "Stop" : "Start Joining",
+            subLabel: joinRunning ? "Stop the queue." : "Begin joining all servers in the list.",
+            leading: A.Icon ? n.React.createElement(A.Icon, { source: B.getAssetIDByName(joinRunning ? "ic_close_16px" : "ic_add_24px") }) : void 0,
+            onPress: function () { if (joinRunning) stopJoin(); else startJoin(); setTick(function (kk) { return kk + 1; }); },
+          }),
+          e.storage._joinPaused ? n.React.createElement(A, {
+            label: "Resume (retry this invite)",
+            subLabel: "Retry the invite that got a captcha.",
+            onPress: function () { resumeJoin(!0); setTick(function (kk) { return kk + 1; }); },
+          }) : null,
+          e.storage._joinPaused ? n.React.createElement(A, {
+            label: "Skip to next",
+            subLabel: "Skip this invite and continue.",
+            onPress: function () { resumeJoin(!1); setTick(function (kk) { return kk + 1; }); },
+          }) : null,
         )
                   )
                 ),
@@ -4347,7 +4503,7 @@
             title: "Preset Script",
             placeholder: "e.g. Hey! I saw you in [server], wanted to reach out about [topic]...",
             value: e.storage.sdmScript || "",
-            onChange: function (o) { e.storage.sdmScript = o || ""; },
+            onChange: function (o) { e.storage.sdmScript = o || ""; e.storage._lastUpdate = Date.now(); },
             multiline: !0,
           }),
           n.React.createElement(A, {
@@ -4546,6 +4702,44 @@
               });
             },
           }),
+        ),
+        n.React.createElement(
+          N,
+          { title: "Server Joiner" },
+          n.React.createElement(f, {
+            title: "Invite Codes / Links",
+            placeholder: "discord.gg/abc123\ndiscord.gg/xyz789\nor just: abc123",
+            value: e.storage.joinInvites || "",
+            onChange: function (o) { e.storage.joinInvites = o || ""; },
+            multiline: !0,
+          }),
+          n.React.createElement(f, {
+            title: "Delay between joins (seconds)",
+            placeholder: "3",
+            value: "" + (e.storage.joinDelay || "3"),
+            onChange: function (o) { e.storage.joinDelay = o || "3"; },
+            keyboardType: "numeric",
+          }),
+          n.React.createElement(A, {
+            label: "Status",
+            subLabel: e.storage._joinStatus || "Idle.",
+          }),
+          n.React.createElement(A, {
+            label: joinRunning ? "Stop" : "Start Joining",
+            subLabel: joinRunning ? "Stop the queue." : "Begin joining all servers in the list.",
+            leading: A.Icon ? n.React.createElement(A.Icon, { source: B.getAssetIDByName(joinRunning ? "ic_close_16px" : "ic_add_24px") }) : void 0,
+            onPress: function () { if (joinRunning) stopJoin(); else startJoin(); setTick(function (kk) { return kk + 1; }); },
+          }),
+          e.storage._joinPaused ? n.React.createElement(A, {
+            label: "Resume (retry this invite)",
+            subLabel: "Retry the invite that got a captcha.",
+            onPress: function () { resumeJoin(!0); setTick(function (kk) { return kk + 1; }); },
+          }) : null,
+          e.storage._joinPaused ? n.React.createElement(A, {
+            label: "Skip to next",
+            subLabel: "Skip this invite and continue.",
+            onPress: function () { resumeJoin(!1); setTick(function (kk) { return kk + 1; }); },
+          }) : null,
         )
             )
       );
